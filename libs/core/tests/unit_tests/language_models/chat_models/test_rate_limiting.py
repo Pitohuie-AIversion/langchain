@@ -2,6 +2,7 @@ import time
 
 import pytest
 from blockbuster import BlockBuster
+from typing_extensions import override
 
 from langchain_core.caches import InMemoryCache
 from langchain_core.language_models import GenericFakeChatModel
@@ -214,9 +215,11 @@ def test_rate_limit_skips_cache() -> None:
     # cache key
     assert list(cache._cache) == [
         (
-            '[{"lc": 1, "type": "constructor", "id": ["langchain", "schema", '
-            '"messages", "HumanMessage"], "kwargs": {"content": "foo", '
-            '"type": "human"}}]',
+            (
+                '[{"lc": 1, "type": "constructor", "id": ["langchain", "schema", '
+                '"messages", "HumanMessage"], "kwargs": {"content": "foo", '
+                '"type": "human"}}]'
+            ),
             "[('_type', 'generic-fake-chat-model'), ('stop', None)]",
         )
     ]
@@ -224,6 +227,7 @@ def test_rate_limit_skips_cache() -> None:
 
 class SerializableModel(GenericFakeChatModel):
     @classmethod
+    @override
     def is_lc_serializable(cls) -> bool:
         return True
 

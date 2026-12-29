@@ -47,7 +47,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'invalid_tool_calls': dict({
@@ -154,7 +153,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'invalid_tool_calls': dict({
@@ -255,7 +253,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -329,7 +326,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -412,7 +408,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -474,7 +469,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -554,7 +548,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -623,7 +616,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -860,7 +852,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -929,7 +920,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -972,6 +962,13 @@
           
               This represents a request to call the tool named `'foo'` with arguments
               `{"a": 1}` and an identifier of `'123'`.
+          
+          !!! note "Factory function"
+          
+              `tool_call` may also be used as a factory to create a `ToolCall`. Benefits
+              include:
+          
+              * Required arguments strictly validated at creation time
         ''',
         'properties': dict({
           'args': dict({
@@ -1011,9 +1008,9 @@
         'description': '''
           A chunk of a tool call (yielded when streaming).
           
-          When merging `ToolCallChunk`s (e.g., via `AIMessageChunk.__add__`),
-          all string attributes are concatenated. Chunks are only merged if their
-          values of `index` are equal and not None.
+          When merging `ToolCallChunk` objects (e.g., via `AIMessageChunk.__add__`), all
+          string attributes are concatenated. Chunks are only merged if their values of
+          `index` are equal and not `None`.
           
           Example:
           ```python
@@ -1165,7 +1162,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -1246,7 +1242,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -1455,7 +1450,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'invalid_tool_calls': dict({
@@ -1562,7 +1556,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'invalid_tool_calls': dict({
@@ -1663,7 +1656,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -1737,7 +1729,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -1820,7 +1811,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -1882,7 +1872,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -1962,7 +1951,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -2031,7 +2019,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -2268,7 +2255,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -2337,7 +2323,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -2380,6 +2365,13 @@
           
               This represents a request to call the tool named `'foo'` with arguments
               `{"a": 1}` and an identifier of `'123'`.
+          
+          !!! note "Factory function"
+          
+              `tool_call` may also be used as a factory to create a `ToolCall`. Benefits
+              include:
+          
+              * Required arguments strictly validated at creation time
         ''',
         'properties': dict({
           'args': dict({
@@ -2419,9 +2411,9 @@
         'description': '''
           A chunk of a tool call (yielded when streaming).
           
-          When merging `ToolCallChunk`s (e.g., via `AIMessageChunk.__add__`),
-          all string attributes are concatenated. Chunks are only merged if their
-          values of `index` are equal and not None.
+          When merging `ToolCallChunk` objects (e.g., via `AIMessageChunk.__add__`), all
+          string attributes are concatenated. Chunks are only merged if their values of
+          `index` are equal and not `None`.
           
           Example:
           ```python
@@ -2573,7 +2565,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({
@@ -2654,7 +2645,6 @@
                 'type': 'null',
               }),
             ]),
-            'default': None,
             'title': 'Id',
           }),
           'name': dict({

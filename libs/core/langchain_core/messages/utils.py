@@ -28,6 +28,7 @@ from typing import (
     cast,
     overload,
 )
+from xml.sax.saxutils import escape, quoteattr
 
 from pydantic import Discriminator, Field, Tag
 
@@ -46,11 +47,13 @@ from langchain_core.messages.human import HumanMessage, HumanMessageChunk
 from langchain_core.messages.modifier import RemoveMessage
 from langchain_core.messages.system import SystemMessage, SystemMessageChunk
 from langchain_core.messages.tool import ToolCall, ToolMessage, ToolMessageChunk
+from langchain_core.utils.pydantic import model_json_schema as get_model_json_schema
 
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseLanguageModel
     from langchain_core.prompt_values import PromptValue
     from langchain_core.runnables.base import Runnable
+    from langchain_core.tools import BaseTool
 
 try:
     from langchain_text_splitters import TextSplitter
@@ -98,11 +101,209 @@ AnyMessage = Annotated[
 """A type representing any defined `Message` or `MessageChunk` type."""
 
 
+def _has_base64_data(block: dict[str, Any]) -> bool:
+    """Check if a content block contains base64 encoded data.
+
+    Args:
+        block: A content block dictionary.
+
+    Returns:
+        Whether the block contains base64 data.
+    """
+    # Check for explicit base64 field (standard content blocks)
+    if block.get("base64"):
+        return True
+
+    # Check for data: URL in url field
+    url = block.get("url", "")
+    if isinstance(url, str) and url.startswith("data:"):
+        return True
+
+    # Check for OpenAI-style image_url with data: URL
+    image_url = block.get("image_url", {})
+    if isinstance(image_url, dict):
+        url = image_url.get("url", "")
+        if isinstance(url, str) and url.startswith("data:"):
+            return True
+
+    return False
+
+
+_XML_CONTENT_BLOCK_MAX_LEN = 500
+
+
+def _truncate(text: str, max_len: int = _XML_CONTENT_BLOCK_MAX_LEN) -> str:
+    """Truncate text to `max_len` characters, adding ellipsis if truncated."""
+    if len(text) <= max_len:
+        return text
+    return text[:max_len] + "..."
+
+
+def _format_content_block_xml(block: dict[str, Any]) -> str | None:
+    """Format a content block as XML.
+
+    Args:
+        block: A LangChain content block.
+
+    Returns:
+        XML string representation of the block, or `None` if the block should be
+            skipped.
+
+    Note:
+        Plain text document content, server tool call arguments, and server tool
+        result outputs are truncated to 500 characters.
+    """
+    block_type = block.get("type", "")
+
+    # Skip blocks with base64 encoded data
+    if _has_base64_data(block):
+        return None
+
+    # Text blocks
+    if block_type == "text":
+        text = block.get("text", "")
+        return escape(text) if text else None
+
+    # Reasoning blocks
+    if block_type == "reasoning":
+        reasoning = block.get("reasoning", "")
+        if reasoning:
+            return f"<reasoning>{escape(reasoning)}</reasoning>"
+        return None
+
+    # Image blocks (URL only, base64 already filtered)
+    if block_type == "image":
+        url = block.get("url")
+        file_id = block.get("file_id")
+        if url:
+            return f"<image url={quoteattr(url)} />"
+        if file_id:
+            return f"<image file_id={quoteattr(file_id)} />"
+        return None
+
+    # OpenAI-style image_url blocks
+    if block_type == "image_url":
+        image_url = block.get("image_url", {})
+        if isinstance(image_url, dict):
+            url = image_url.get("url", "")
+            if url and not url.startswith("data:"):
+                return f"<image url={quoteattr(url)} />"
+        return None
+
+    # Audio blocks (URL only)
+    if block_type == "audio":
+        url = block.get("url")
+        file_id = block.get("file_id")
+        if url:
+            return f"<audio url={quoteattr(url)} />"
+        if file_id:
+            return f"<audio file_id={quoteattr(file_id)} />"
+        return None
+
+    # Video blocks (URL only)
+    if block_type == "video":
+        url = block.get("url")
+        file_id = block.get("file_id")
+        if url:
+            return f"<video url={quoteattr(url)} />"
+        if file_id:
+            return f"<video file_id={quoteattr(file_id)} />"
+        return None
+
+    # Plain text document blocks
+    if block_type == "text-plain":
+        text = block.get("text", "")
+        return escape(_truncate(text)) if text else None
+
+    # Server tool call blocks (from AI messages)
+    if block_type == "server_tool_call":
+        tc_id = quoteattr(str(block.get("id") or ""))
+        tc_name = quoteattr(str(block.get("name") or ""))
+        tc_args_json = json.dumps(block.get("args", {}), ensure_ascii=False)
+        tc_args = escape(_truncate(tc_args_json))
+        return (
+            f"<server_tool_call id={tc_id} name={tc_name}>{tc_args}</server_tool_call>"
+        )
+
+    # Server tool result blocks
+    if block_type == "server_tool_result":
+        tool_call_id = quoteattr(str(block.get("tool_call_id") or ""))
+        status = quoteattr(str(block.get("status") or ""))
+        output = block.get("output")
+        if output:
+            output_json = json.dumps(output, ensure_ascii=False)
+            output_str = escape(_truncate(output_json))
+        else:
+            output_str = ""
+        return (
+            f"<server_tool_result tool_call_id={tool_call_id} status={status}>"
+            f"{output_str}</server_tool_result>"
+        )
+
+    # Unknown block type - skip silently
+    return None
+
+
+def _get_message_type_str(
+    m: BaseMessage,
+    human_prefix: str,
+    ai_prefix: str,
+    system_prefix: str,
+    function_prefix: str,
+    tool_prefix: str,
+) -> str:
+    """Get the type string for XML message element.
+
+    Args:
+        m: The message to get the type string for.
+        human_prefix: The prefix to use for `HumanMessage`.
+        ai_prefix: The prefix to use for `AIMessage`.
+        system_prefix: The prefix to use for `SystemMessage`.
+        function_prefix: The prefix to use for `FunctionMessage`.
+        tool_prefix: The prefix to use for `ToolMessage`.
+
+    Returns:
+        The type string for the message element.
+
+    Raises:
+        ValueError: If an unsupported message type is encountered.
+    """
+    if isinstance(m, HumanMessage):
+        return human_prefix.lower()
+    if isinstance(m, AIMessage):
+        return ai_prefix.lower()
+    if isinstance(m, SystemMessage):
+        return system_prefix.lower()
+    if isinstance(m, FunctionMessage):
+        return function_prefix.lower()
+    if isinstance(m, ToolMessage):
+        return tool_prefix.lower()
+    if isinstance(m, ChatMessage):
+        return m.role
+    msg = f"Got unsupported message type: {m}"
+    raise ValueError(msg)
+
+
+_TOOL_CALL_ID_DISPLAY_LIMIT = 64
+
+
+def _display_tool_call_id(tool_call_id: str) -> str:
+    """Abbreviate long tool-call IDs in formatted message strings."""
+    if len(tool_call_id) > _TOOL_CALL_ID_DISPLAY_LIMIT:
+        return f"{tool_call_id[:_TOOL_CALL_ID_DISPLAY_LIMIT]}..."
+    return tool_call_id
+
+
 def get_buffer_string(
     messages: Sequence[BaseMessage],
     human_prefix: str = "Human",
     ai_prefix: str = "AI",
+    *,
+    system_prefix: str = "System",
+    function_prefix: str = "Function",
+    tool_prefix: str = "Tool",
     message_separator: str = "\n",
+    format: Literal["prefix", "xml"] = "prefix",  # noqa: A002
 ) -> str:
     r"""Convert a sequence of messages to strings and concatenate them into one string.
 
@@ -110,7 +311,20 @@ def get_buffer_string(
         messages: Messages to be converted to strings.
         human_prefix: The prefix to prepend to contents of `HumanMessage`s.
         ai_prefix: The prefix to prepend to contents of `AIMessage`.
+        system_prefix: The prefix to prepend to contents of `SystemMessage`s.
+        function_prefix: The prefix to prepend to contents of `FunctionMessage`s.
+        tool_prefix: The prefix to prepend to contents of `ToolMessage`s.
         message_separator: The separator to use between messages.
+        format: The output format. `'prefix'` uses `Role: content` format (default).
+            For multimodal messages, only string content and `text` blocks are
+            included; non-text blocks such as images, audio, and video are omitted.
+
+            `'xml'` uses XML-style `<message type='role'>` format with proper
+            character escaping, which is useful when message content may
+            contain role-like prefixes that could cause ambiguity.
+
+            Use `'xml'` when you need a structured representation of supported
+            multimodal content blocks.
 
     Returns:
         A single string concatenation of all input messages.
@@ -118,14 +332,44 @@ def get_buffer_string(
     Raises:
         ValueError: If an unsupported message type is encountered.
 
-    Note:
+    !!! warning
+
         If a message is an `AIMessage` and contains both tool calls under `tool_calls`
         and a function call under `additional_kwargs["function_call"]`, only the tool
         calls will be appended to the string representation.
+        In XML format, tool-call IDs longer than 64 characters are displayed
+        as the first 64 characters followed by `...`; the original messages
+        are not changed.
+
+    !!! note "XML format"
+
+        When using `format='xml'`:
+
+        - All messages use uniform `<message type="role">content</message>` format.
+        - The `type` attribute uses `human_prefix` (lowercased) for `HumanMessage`,
+            `ai_prefix` (lowercased) for `AIMessage`, `system_prefix` (lowercased)
+            for `SystemMessage`, `function_prefix` (lowercased) for `FunctionMessage`,
+            `tool_prefix` (lowercased) for `ToolMessage`, and the original role
+            (unchanged) for `ChatMessage`.
+        - Message content is escaped using `xml.sax.saxutils.escape()`.
+        - Attribute values are escaped using `xml.sax.saxutils.quoteattr()`.
+        - AI messages with tool calls use nested structure with `<content>` and
+            `<tool_call>` elements.
+        - For multi-modal content (list of content blocks), supported block types
+            are: `text`, `reasoning`, `image` (URL/file_id only), `image_url`
+            (OpenAI-style, URL only), `audio` (URL/file_id only), `video` (URL/file_id
+            only), `text-plain`, `server_tool_call`, and `server_tool_result`.
+        - Content blocks with base64-encoded data are skipped (including blocks
+            with `base64` field or `data:` URLs).
+        - Unknown block types are skipped.
+        - Plain text document content (`text-plain`), server tool call arguments,
+            and server tool result outputs are truncated to 500 characters.
 
     Example:
+        Default prefix format:
+
         ```python
-        from langchain_core import AIMessage, HumanMessage
+        from langchain_core.messages import AIMessage, HumanMessage, get_buffer_string
 
         messages = [
             HumanMessage(content="Hi, how are you?"),
@@ -134,7 +378,54 @@ def get_buffer_string(
         get_buffer_string(messages)
         # -> "Human: Hi, how are you?\nAI: Good, how are you?"
         ```
+
+        XML format (useful when content contains role-like prefixes):
+
+        ```python
+        messages = [
+            HumanMessage(content="Example: Human: some text"),
+            AIMessage(content="I see the example."),
+        ]
+        get_buffer_string(messages, format="xml")
+        # -> '<message type="human">Example: Human: some text</message>\\n'
+        # -> '<message type="ai">I see the example.</message>'
+        ```
+
+        XML format with special characters (automatically escaped):
+
+        ```python
+        messages = [
+            HumanMessage(content="Is 5 < 10 & 10 > 5?"),
+        ]
+        get_buffer_string(messages, format="xml")
+        # -> '<message type="human">Is 5 &lt; 10 &amp; 10 &gt; 5?</message>'
+        ```
+
+        XML format with tool calls:
+
+        ```python
+        messages = [
+            AIMessage(
+                content="I'll search for that.",
+                tool_calls=[
+                    {"id": "call_123", "name": "search", "args": {"query": "weather"}}
+                ],
+            ),
+        ]
+        get_buffer_string(messages, format="xml")
+        # -> '<message type="ai">\\n'
+        # -> '  <content>I\\'ll search for that.</content>\\n'
+        # -> '  <tool_call id="call_123" name="search">'
+        # -> '{"query": "weather"}</tool_call>\\n'
+        # -> '</message>'
+        ```
     """
+    if format not in {"prefix", "xml"}:
+        msg = (  # type: ignore[unreachable]
+            f"Unrecognized format={format!r}. Supported formats are 'prefix' and 'xml'."
+        )
+        raise ValueError(msg)
+
     string_messages = []
     for m in messages:
         if isinstance(m, HumanMessage):
@@ -142,64 +433,133 @@ def get_buffer_string(
         elif isinstance(m, AIMessage):
             role = ai_prefix
         elif isinstance(m, SystemMessage):
-            role = "System"
+            role = system_prefix
         elif isinstance(m, FunctionMessage):
-            role = "Function"
+            role = function_prefix
         elif isinstance(m, ToolMessage):
-            role = "Tool"
+            role = tool_prefix
         elif isinstance(m, ChatMessage):
             role = m.role
         else:
             msg = f"Got unsupported message type: {m}"
             raise ValueError(msg)  # noqa: TRY004
 
-        message = f"{role}: {m.text}"
+        if format == "xml":
+            msg_type = _get_message_type_str(
+                m, human_prefix, ai_prefix, system_prefix, function_prefix, tool_prefix
+            )
 
-        if isinstance(m, AIMessage):
-            if m.tool_calls:
-                message += f"{m.tool_calls}"
-            elif "function_call" in m.additional_kwargs:
-                # Legacy behavior assumes only one function call per message
-                message += f"{m.additional_kwargs['function_call']}"
+            # Format content blocks
+            if isinstance(m.content, str):
+                content_parts = [escape(m.content)] if m.content else []
+            else:
+                # List of content blocks
+                content_parts = []
+                for block in m.content:
+                    if isinstance(block, str):
+                        if block:
+                            content_parts.append(escape(block))
+                    else:
+                        formatted = _format_content_block_xml(block)
+                        if formatted:
+                            content_parts.append(formatted)
+
+            # Check if this is an AIMessage with tool calls
+            has_tool_calls = isinstance(m, AIMessage) and m.tool_calls
+            has_function_call = (
+                isinstance(m, AIMessage)
+                and not m.tool_calls
+                and "function_call" in m.additional_kwargs
+            )
+
+            if has_tool_calls or has_function_call:
+                # Use nested structure for AI messages with tool calls
+                # Type narrowing: at this point m is AIMessage (verified above)
+                ai_msg = cast("AIMessage", m)
+                parts = [f"<message type={quoteattr(msg_type)}>"]
+                if content_parts:
+                    parts.append(f"  <content>{' '.join(content_parts)}</content>")
+
+                if has_tool_calls:
+                    for tc in ai_msg.tool_calls:
+                        tc_id = quoteattr(_display_tool_call_id(tc.get("id") or ""))
+                        tc_name = quoteattr(str(tc.get("name") or ""))
+                        tc_args = escape(
+                            json.dumps(tc.get("args", {}), ensure_ascii=False)
+                        )
+                        parts.append(
+                            f"  <tool_call id={tc_id} name={tc_name}>"
+                            f"{tc_args}</tool_call>"
+                        )
+                elif has_function_call:
+                    fc = ai_msg.additional_kwargs["function_call"]
+                    fc_name = quoteattr(str(fc.get("name") or ""))
+                    fc_args = escape(str(fc.get("arguments") or "{}"))
+                    parts.append(
+                        f"  <function_call name={fc_name}>{fc_args}</function_call>"
+                    )
+
+                parts.append("</message>")
+                message = "\n".join(parts)
+            else:
+                # Simple structure for messages without tool calls
+                joined_content = " ".join(content_parts)
+                message = (
+                    f"<message type={quoteattr(msg_type)}>{joined_content}</message>"
+                )
+        else:  # format == "prefix"
+            content = m.text
+            message = f"{role}: {content}"
+            tool_info = ""
+            if isinstance(m, AIMessage):
+                if m.tool_calls:
+                    tool_info = str(m.tool_calls)
+                elif "function_call" in m.additional_kwargs:
+                    # Legacy behavior assumes only one function call per message
+                    tool_info = str(m.additional_kwargs["function_call"])
+            if tool_info:
+                message += tool_info  # Preserve original behavior
 
         string_messages.append(message)
 
     return message_separator.join(string_messages)
 
 
-def _message_from_dict(message: dict) -> BaseMessage:
+def _message_from_dict(message: dict[str, Any]) -> BaseMessage:
     type_ = message["type"]
-    if type_ == "human":
-        return HumanMessage(**message["data"])
-    if type_ == "ai":
-        return AIMessage(**message["data"])
-    if type_ == "system":
-        return SystemMessage(**message["data"])
-    if type_ == "chat":
-        return ChatMessage(**message["data"])
-    if type_ == "function":
-        return FunctionMessage(**message["data"])
-    if type_ == "tool":
-        return ToolMessage(**message["data"])
     if type_ == "remove":
         return RemoveMessage(**message["data"])
+    # Keep a missing id unset rather than creating one on every load.
+    data = {"id": None, **message["data"]}
+    if type_ == "human":
+        return HumanMessage(**data)
+    if type_ == "ai":
+        return AIMessage(**data)
+    if type_ == "system":
+        return SystemMessage(**data)
+    if type_ == "chat":
+        return ChatMessage(**data)
+    if type_ == "function":
+        return FunctionMessage(**data)
+    if type_ == "tool":
+        return ToolMessage(**data)
     if type_ == "AIMessageChunk":
-        return AIMessageChunk(**message["data"])
+        return AIMessageChunk(**data)
     if type_ == "HumanMessageChunk":
-        return HumanMessageChunk(**message["data"])
+        return HumanMessageChunk(**data)
     if type_ == "FunctionMessageChunk":
-        return FunctionMessageChunk(**message["data"])
+        return FunctionMessageChunk(**data)
     if type_ == "ToolMessageChunk":
-        return ToolMessageChunk(**message["data"])
+        return ToolMessageChunk(**data)
     if type_ == "SystemMessageChunk":
-        return SystemMessageChunk(**message["data"])
+        return SystemMessageChunk(**data)
     if type_ == "ChatMessageChunk":
-        return ChatMessageChunk(**message["data"])
+        return ChatMessageChunk(**data)
     msg = f"Got unexpected message type: {type_}"
     raise ValueError(msg)
 
 
-def messages_from_dict(messages: Sequence[dict]) -> list[BaseMessage]:
+def messages_from_dict(messages: Sequence[dict[str, Any]]) -> list[BaseMessage]:
     """Convert a sequence of messages from dicts to `Message` objects.
 
     Args:
@@ -235,15 +595,61 @@ def message_chunk_to_message(chunk: BaseMessage) -> BaseMessage:
     )
 
 
+def messages_equal_ignoring_ids(
+    left: BaseMessage | Sequence[BaseMessage],
+    right: BaseMessage | Sequence[BaseMessage],
+) -> bool:
+    """Compare two messages, or two sequences of messages, ignoring `id`.
+
+    `==` on messages compares every field, including `id`. Use this in tests that
+    compare a result with freshly built messages, whose ids differ.
+
+    Args:
+        left: A message or a sequence of messages.
+        right: A message or a sequence of messages.
+
+    Returns:
+        `True` if both sides are equal once `id` is ignored, `False` otherwise.
+
+    Example:
+        ```python
+        from langchain_core.messages import HumanMessage, messages_equal_ignoring_ids
+
+        assert messages_equal_ignoring_ids(
+            HumanMessage("hi", id="a"), HumanMessage("hi", id="b")
+        )
+        ```
+    """
+    if isinstance(left, BaseMessage) or isinstance(right, BaseMessage):
+        return _message_equal_ignoring_id(left, right)
+    return len(left) == len(right) and all(
+        _message_equal_ignoring_id(left_message, right_message)
+        for left_message, right_message in zip(left, right, strict=True)
+    )
+
+
+def _message_equal_ignoring_id(left: object, right: object) -> bool:
+    return (
+        isinstance(left, BaseMessage)
+        and isinstance(right, BaseMessage)
+        and left.model_copy(update={"id": None})
+        == right.model_copy(update={"id": None})
+    )
+
+
 MessageLikeRepresentation = (
-    BaseMessage | list[str] | tuple[str, str] | str | dict[str, Any]
+    BaseMessage
+    | list[str]
+    | tuple[str, str | list[str | dict[str, Any]]]
+    | str
+    | dict[str, Any]
 )
 """A type representing the various ways a message can be represented."""
 
 
 def _create_message_from_message_type(
     message_type: str,
-    content: str,
+    content: str | list[str | dict[str, Any]],
     name: str | None = None,
     tool_call_id: str | None = None,
     tool_calls: list[dict[str, Any]] | None = None,
@@ -269,17 +675,47 @@ def _create_message_from_message_type(
             `'assistant'`, `'function'`, `'tool'`, `'system'`, or
             `'developer'`.
     """
+    message_cls: type[BaseMessage]
+    if message_type in {"human", "user"}:
+        message_cls = HumanMessage
+    elif message_type in {"ai", "assistant"}:
+        message_cls = AIMessage
+    elif message_type in {"system", "developer"}:
+        message_cls = SystemMessage
+    elif message_type == "function":
+        message_cls = FunctionMessage
+    elif message_type == "tool":
+        message_cls = ToolMessage
+    elif message_type == "remove":
+        message_cls = RemoveMessage
+    else:
+        msg = (
+            f"Unexpected message type: '{message_type}'. Use one of 'human',"
+            f" 'user', 'ai', 'assistant', 'function', 'tool', 'system', or 'developer'."
+        )
+        msg = create_message(message=msg, error_code=ErrorCode.MESSAGE_COERCION_FAILURE)
+        raise ValueError(msg)
+
     kwargs: dict[str, Any] = {}
     if name is not None:
         kwargs["name"] = name
     if tool_call_id is not None:
         kwargs["tool_call_id"] = tool_call_id
-    if additional_kwargs:
-        if response_metadata := additional_kwargs.pop("response_metadata", None):
-            kwargs["response_metadata"] = response_metadata
-        kwargs["additional_kwargs"] = additional_kwargs
-        additional_kwargs.update(additional_kwargs.pop("additional_kwargs", {}))
-    if id is not None:
+    extra: dict[str, Any] = {}
+    nested_additional_kwargs = additional_kwargs.pop("additional_kwargs", None) or {}
+    for key, value in additional_kwargs.items():
+        if (key in message_cls.model_fields and key != "type") or key == "example":
+            if value is not None:
+                kwargs[key] = value
+        else:
+            extra[key] = value
+    extra.update(nested_additional_kwargs)
+    if message_type == "developer":
+        extra["__openai_role__"] = "developer"
+    if extra:
+        kwargs["additional_kwargs"] = extra
+    # `RemoveMessage` requires an id.
+    if id is not None or message_type != "remove":
         kwargs["id"] = id
     if tool_calls is not None:
         kwargs["tool_calls"] = []
@@ -299,37 +735,33 @@ def _create_message_from_message_type(
                 )
             else:
                 kwargs["tool_calls"].append(tool_call)
-    if message_type in {"human", "user"}:
-        if example := kwargs.get("additional_kwargs", {}).pop("example", False):
-            kwargs["example"] = example
-        message: BaseMessage = HumanMessage(content=content, **kwargs)
-    elif message_type in {"ai", "assistant"}:
-        if example := kwargs.get("additional_kwargs", {}).pop("example", False):
-            kwargs["example"] = example
-        message = AIMessage(content=content, **kwargs)
-    elif message_type in {"system", "developer"}:
-        if message_type == "developer":
-            kwargs["additional_kwargs"] = kwargs.get("additional_kwargs") or {}
-            kwargs["additional_kwargs"]["__openai_role__"] = "developer"
-        message = SystemMessage(content=content, **kwargs)
-    elif message_type == "function":
-        message = FunctionMessage(content=content, **kwargs)
-    elif message_type == "tool":
-        artifact = kwargs.get("additional_kwargs", {}).pop("artifact", None)
-        status = kwargs.get("additional_kwargs", {}).pop("status", None)
-        if status is not None:
-            kwargs["status"] = status
-        message = ToolMessage(content=content, artifact=artifact, **kwargs)
-    elif message_type == "remove":
-        message = RemoveMessage(**kwargs)
+    if message_cls is RemoveMessage:
+        message: BaseMessage = RemoveMessage(**kwargs)
     else:
-        msg = (
-            f"Unexpected message type: '{message_type}'. Use one of 'human',"
-            f" 'user', 'ai', 'assistant', 'function', 'tool', 'system', or 'developer'."
-        )
-        msg = create_message(message=msg, error_code=ErrorCode.MESSAGE_COERCION_FAILURE)
-        raise ValueError(msg)
+        message = message_cls(content=content, **kwargs)
     return message
+
+
+# Map of class names emitted in the `Serializable` constructor-envelope
+# (`{"lc": 1, "type": "constructor", "id": [..., "<ClassName>"],
+# "kwargs": {...}}`) to the message-type strings
+# `_create_message_from_message_type` accepts. Read by
+# `_convert_to_message`'s dict branch when unpacking that wire shape.
+# Kept as a hardcoded allowlist of strings rather than a class registry
+# lookup so dispatch never resolves to a class chosen by the caller.
+_LC_CONSTRUCTOR_NAME_TO_TYPE: dict[str, str] = {
+    "HumanMessage": "human",
+    "HumanMessageChunk": "human",
+    "AIMessage": "ai",
+    "AIMessageChunk": "ai",
+    "SystemMessage": "system",
+    "SystemMessageChunk": "system",
+    "FunctionMessage": "function",
+    "FunctionMessageChunk": "function",
+    "ToolMessage": "tool",
+    "ToolMessageChunk": "tool",
+    "RemoveMessage": "remove",
+}
 
 
 def _convert_to_message(message: MessageLikeRepresentation) -> BaseMessage:
@@ -341,6 +773,10 @@ def _convert_to_message(message: MessageLikeRepresentation) -> BaseMessage:
     - `BaseMessage`
     - 2-tuple of (role string, template); e.g., (`'human'`, `'{user_input}'`)
     - dict: a message dict with role and content keys
+    - dict: the `Serializable` constructor-envelope wire shape
+        `{"lc": 1, "type": "constructor", "id": [..., "<ClassName>"],
+        "kwargs": {...}}` — unpacked structurally and routed through the
+        standard dict-with-type dispatch.
     - string: shorthand for (`'human'`, template); e.g., `'{user_input}'`
 
     Args:
@@ -367,6 +803,22 @@ def _convert_to_message(message: MessageLikeRepresentation) -> BaseMessage:
                 raise NotImplementedError(msg) from e
             message_ = _create_message_from_message_type(message_type_str, template)
     elif isinstance(message, dict):
+        # `Serializable` constructor-envelope wire shape. Detect structurally, map
+        # the class name to a known message-type string via a hardcoded
+        # allowlist, and recurse with the canonical
+        # `{"type": ..., **kwargs}` shape — no `load()`, no dynamic
+        # class instantiation.
+        if (
+            message.get("lc") == 1
+            and message.get("type") == "constructor"
+            and isinstance(message.get("id"), list)
+            and message["id"]
+            and isinstance(message.get("kwargs"), dict)
+        ):
+            mapped = _LC_CONSTRUCTOR_NAME_TO_TYPE.get(message["id"][-1])
+            if mapped is not None:
+                return _convert_to_message({"type": mapped, **message["kwargs"]})
+
         msg_kwargs = message.copy()
         try:
             try:
@@ -385,7 +837,7 @@ def _convert_to_message(message: MessageLikeRepresentation) -> BaseMessage:
             msg_type, msg_content, **msg_kwargs
         )
     else:
-        msg = f"Unsupported message type: {type(message)}"
+        msg = f"Unsupported message type: {type(message)}"  # type: ignore[unreachable]
         msg = create_message(message=msg, error_code=ErrorCode.MESSAGE_COERCION_FAILURE)
         raise NotImplementedError(msg)
 
@@ -534,9 +986,9 @@ def filter_messages(
 
         filter_messages(
             messages,
-            incl_names=("example_user", "example_assistant"),
-            incl_types=("system",),
-            excl_ids=("bar",),
+            include_names=("example_user", "example_assistant"),
+            include_types=("system",),
+            exclude_ids=("bar",),
         )
         ```
 
@@ -745,7 +1197,7 @@ def trim_messages(
     max_tokens: int,
     token_counter: Callable[[list[BaseMessage]], int]
     | Callable[[BaseMessage], int]
-    | BaseLanguageModel
+    | BaseLanguageModel[Any]
     | Literal["approximate"],
     strategy: Literal["first", "last"] = "last",
     allow_partial: bool = False,
@@ -885,7 +1337,7 @@ def trim_messages(
             messages,
             max_tokens=45,
             strategy="last",
-            token_counter=ChatOpenAI(model="gpt-4o"),
+            token_counter=ChatOpenAI(model="gpt-5.5"),
             # Most chat models expect that chat history starts with either:
             # (1) a HumanMessage or
             # (2) a SystemMessage followed by a HumanMessage
@@ -1090,17 +1542,18 @@ def trim_messages(
         else:
             list_token_counter = actual_token_counter
     else:
-        msg = (
+        msg = (  # type: ignore[unreachable]
             f"'token_counter' expected to be a model that implements "
             f"'get_num_tokens_from_messages()' or a function. Received object of type "
             f"{type(actual_token_counter)}."
         )
         raise ValueError(msg)
 
+    text_splitter_fn: Callable[[str], list[str]]
     if _HAS_LANGCHAIN_TEXT_SPLITTERS and isinstance(text_splitter, TextSplitter):
         text_splitter_fn = text_splitter.split_text
     elif text_splitter:
-        text_splitter_fn = cast("Callable", text_splitter)
+        text_splitter_fn = cast("Callable[[str], list[str]]", text_splitter)
     else:
         text_splitter_fn = _default_text_splitter
 
@@ -1124,7 +1577,7 @@ def trim_messages(
             end_on=end_on,
             text_splitter=text_splitter_fn,
         )
-    msg = f"Unrecognized {strategy=}. Supported strategies are 'last' and 'first'."
+    msg = f"Unrecognized {strategy=}. Supported strategies are 'last' and 'first'."  # type: ignore[unreachable]
     raise ValueError(msg)
 
 
@@ -1141,17 +1594,17 @@ def convert_to_openai_messages(
     text_format: Literal["string", "block"] = "string",
     include_id: bool = False,
     pass_through_unknown_blocks: bool = True,
-) -> dict: ...
+) -> dict[str, Any]: ...
 
 
 @overload
 def convert_to_openai_messages(
-    messages: _MultipleMessages,
+    messages: _MultipleMessages[Any],
     *,
     text_format: Literal["string", "block"] = "string",
     include_id: bool = False,
     pass_through_unknown_blocks: bool = True,
-) -> list[dict]: ...
+) -> list[dict[str, Any]]: ...
 
 
 def convert_to_openai_messages(
@@ -1160,7 +1613,7 @@ def convert_to_openai_messages(
     text_format: Literal["string", "block"] = "string",
     include_id: bool = False,
     pass_through_unknown_blocks: bool = True,
-) -> dict | list[dict]:
+) -> dict[str, Any] | list[dict[str, Any]]:
     """Convert LangChain messages into OpenAI message dicts.
 
     Args:
@@ -1211,7 +1664,7 @@ def convert_to_openai_messages(
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": "whats in this"},
+                    {"type": "text", "text": "what's in this"},
                     {
                         "type": "image_url",
                         "image_url": {"url": "data:image/png;base64,'/9j/4AAQSk'"},
@@ -1230,15 +1683,15 @@ def convert_to_openai_messages(
                 ],
             ),
             ToolMessage("foobar", tool_call_id="1", name="bar"),
-            {"role": "assistant", "content": "thats nice"},
+            {"role": "assistant", "content": "that's nice"},
         ]
         oai_messages = convert_to_openai_messages(messages)
         # -> [
         #   {'role': 'system', 'content': 'foo'},
-        #   {'role': 'user', 'content': [{'type': 'text', 'text': 'whats in this'}, {'type': 'image_url', 'image_url': {'url': "data:image/png;base64,'/9j/4AAQSk'"}}]},
+        #   {'role': 'user', 'content': [{'type': 'text', 'text': 'what's in this'}, {'type': 'image_url', 'image_url': {'url': "data:image/png;base64,'/9j/4AAQSk'"}}]},
         #   {'role': 'assistant', 'tool_calls': [{'type': 'function', 'id': '1','function': {'name': 'analyze', 'arguments': '{"baz": "buz"}'}}], 'content': ''},
         #   {'role': 'tool', 'name': 'bar', 'content': 'foobar'},
-        #   {'role': 'assistant', 'content': 'thats nice'}
+        #   {'role': 'assistant', 'content': 'that's nice'}
         # ]
         ```
 
@@ -1246,20 +1699,21 @@ def convert_to_openai_messages(
 
     """  # noqa: E501
     if text_format not in {"string", "block"}:
-        err = f"Unrecognized {text_format=}, expected one of 'string' or 'block'."
+        err = f"Unrecognized {text_format=}, expected one of 'string' or 'block'."  # type: ignore[unreachable]
         raise ValueError(err)
 
-    oai_messages: list[dict] = []
+    oai_messages: list[dict[str, Any]] = []
 
+    messages_: Sequence[MessageLikeRepresentation]
     if is_single := isinstance(messages, (BaseMessage, dict, str)):
-        messages = [messages]
+        messages_ = [messages]
+    else:
+        messages_ = cast("Sequence[MessageLikeRepresentation]", messages)
 
-    messages = convert_to_messages(messages)
-
-    for i, message in enumerate(messages):
-        oai_msg: dict = {"role": _get_message_openai_role(message)}
-        tool_messages: list = []
-        content: str | list[dict]
+    for i, message in enumerate(convert_to_messages(messages_)):
+        oai_msg: dict[str, Any] = {"role": _get_message_openai_role(message)}
+        tool_messages: list[dict[str, Any]] = []
+        content: str | list[dict[str, Any]]
 
         if message.name:
             oai_msg["name"] = message.name
@@ -1393,8 +1847,13 @@ def convert_to_openai_messages(
                 ):
                     if block.get("file", {}).get("filename") is None:
                         logger.info("Generating a fallback filename.")
-                        block["file"]["filename"] = "LC_AUTOGENERATED"
-                    content.append(block)
+                        formatted_block = {
+                            **block,
+                            "file": {**block["file"], "filename": "LC_AUTOGENERATED"},
+                        }
+                        content.append(formatted_block)
+                    else:
+                        content.append(block)
                 # OpenAI audio format
                 elif (
                     block.get("type") == "input_audio"
@@ -1541,6 +2000,11 @@ def convert_to_openai_messages(
                             },
                         }
                     )
+                elif block.get("type") == "refusal":
+                    # Refusals without text, e.g. from Anthropic, have nothing to
+                    # send.
+                    if block.get("refusal"):
+                        content.append({"type": "refusal", "refusal": block["refusal"]})
                 elif (
                     block.get("type") in {"thinking", "reasoning"}
                     or pass_through_unknown_blocks
@@ -1829,7 +2293,7 @@ def _get_message_openai_role(message: BaseMessage) -> str:
     raise ValueError(msg)
 
 
-def _convert_to_openai_tool_calls(tool_calls: list[ToolCall]) -> list[dict]:
+def _convert_to_openai_tool_calls(tool_calls: list[ToolCall]) -> list[dict[str, Any]]:
     return [
         {
             "type": "function",
@@ -1849,6 +2313,9 @@ def count_tokens_approximately(
     chars_per_token: float = 4.0,
     extra_tokens_per_message: float = 3.0,
     count_name: bool = True,
+    tokens_per_image: int = 85,
+    use_usage_metadata_scaling: bool = False,
+    tools: list[BaseTool | dict[str, Any]] | None = None,
 ) -> int:
     """Approximate the total number of tokens in messages.
 
@@ -1856,43 +2323,110 @@ def count_tokens_approximately(
 
     - For AI messages, the token count also includes stringified tool calls.
     - For tool messages, the token count also includes the tool call ID.
+    - For multimodal messages with images, applies a fixed token penalty per image
+        instead of counting base64-encoded characters.
+    - If tools are provided, the token count also includes stringified tool schemas.
 
     Args:
         messages: List of messages to count tokens for.
         chars_per_token: Number of characters per token to use for the approximation.
-
             One token corresponds to ~4 chars for common English text.
-
             You can also specify `float` values for more fine-grained control.
             [See more here](https://platform.openai.com/tokenizer).
         extra_tokens_per_message: Number of extra tokens to add per message, e.g.
             special tokens, including beginning/end of message.
-
             You can also specify `float` values for more fine-grained control.
             [See more here](https://github.com/openai/openai-cookbook/blob/main/examples/How_to_count_tokens_with_tiktoken.ipynb).
         count_name: Whether to include message names in the count.
+        tokens_per_image: Fixed token cost per image (default: 85, aligned with
+            OpenAI's low-resolution image token cost).
+        use_usage_metadata_scaling: If True, and all AI messages have consistent
+            `response_metadata['model_provider']`, scale the approximate token count
+            using the **most recent** AI message that has
+            `usage_metadata['total_tokens']`. The scaling factor is:
+            `AI_total_tokens / approx_tokens_up_to_that_AI_message`
+        tools: List of tools to include in the token count. Each tool can be a
+            `BaseTool` instance, a dict representing a tool schema, or a plain
+            callable. `BaseTool` instances and callables are converted to
+            OpenAI tool format before counting.
 
     Returns:
-        Approximate number of tokens in the messages.
+        Approximate number of tokens in the messages (and tools, if provided).
 
     Note:
         This is a simple approximation that may not match the exact token count used by
         specific models. For accurate counts, use model-specific tokenizers.
 
-    Warning:
-        This function does not currently support counting image tokens.
+        For multimodal messages containing images, a fixed token penalty is applied
+        per image instead of counting base64-encoded characters, which provides a
+        more realistic approximation.
 
     !!! version-added "Added in `langchain-core` 0.3.46"
     """
+    converted_messages = convert_to_messages(messages)
+
     token_count = 0.0
-    for message in convert_to_messages(messages):
+
+    ai_model_provider: str | None = None
+    invalid_model_provider = False
+    last_ai_total_tokens: int | None = None
+    approx_at_last_ai: float | None = None
+
+    # Count tokens for tools if provided
+    if tools:
+        tools_chars = 0
+        for tool in tools:
+            if isinstance(tool, dict):
+                tool_dict = tool
+            else:
+                # tool_call_schema is memoized per instance
+                schema = tool.tool_call_schema
+                if isinstance(schema, dict):
+                    parameters = dict(schema)
+                else:
+                    parameters = dict(get_model_json_schema(schema))
+                # Drop the schema's own `title`/`description` to avoid double-counting:
+                # they're duplicated at the top level.
+                parameters.pop("title", None)
+                parameters.pop("description", None)
+                tool_dict = {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": parameters,
+                }
+            tools_chars += len(json.dumps(tool_dict))
+        token_count += math.ceil(tools_chars / chars_per_token)
+
+    for message in converted_messages:
         message_chars = 0
+
         if isinstance(message.content, str):
             message_chars += len(message.content)
+        # Handle multimodal content (list of content blocks)
+        elif isinstance(message.content, list):
+            for block in message.content:
+                if isinstance(block, str):
+                    # String block
+                    message_chars += len(block)
+                elif isinstance(block, dict):
+                    block_type = block.get("type", "")
 
-        # TODO: add support for approximate counting for image blocks
+                    # Apply fixed penalty for image blocks
+                    if block_type in {"image", "image_url"}:
+                        token_count += tokens_per_image
+                    # Count text blocks normally
+                    elif block_type == "text":
+                        text = block.get("text", "")
+                        message_chars += len(text)
+                    # Conservative estimate for unknown block types
+                    else:
+                        message_chars += len(repr(block))
+                else:
+                    # Fallback for unexpected block types
+                    message_chars += len(repr(block))  # type: ignore[unreachable]
         else:
-            content = repr(message.content)
+            # Fallback for other content types
+            content = repr(message.content)  # type: ignore[unreachable]
             message_chars += len(content)
 
         if (
@@ -1920,6 +2454,31 @@ def count_tokens_approximately(
 
         # add extra tokens per message
         token_count += extra_tokens_per_message
+
+        if use_usage_metadata_scaling and isinstance(message, AIMessage):
+            model_provider = message.response_metadata.get("model_provider")
+            if ai_model_provider is None:
+                ai_model_provider = model_provider
+            elif model_provider != ai_model_provider:
+                invalid_model_provider = True
+
+            if message.usage_metadata and isinstance(
+                (total_tokens := message.usage_metadata.get("total_tokens")), int
+            ):
+                last_ai_total_tokens = total_tokens
+                approx_at_last_ai = token_count
+
+    if (
+        use_usage_metadata_scaling
+        and len(converted_messages) > 1
+        and not invalid_model_provider
+        and ai_model_provider is not None
+        and last_ai_total_tokens is not None
+        and approx_at_last_ai
+        and approx_at_last_ai > 0
+    ):
+        scale_factor = last_ai_total_tokens / approx_at_last_ai
+        token_count *= min(1.25, max(1.0, scale_factor))
 
     # round up once more time in case extra_tokens_per_message is a float
     return math.ceil(token_count)

@@ -3,24 +3,41 @@
 from typing import Any, Literal, cast
 
 from pydantic import Field
+from typing_extensions import override
 
 from langchain_core.prompt_values import ImagePromptValue, ImageURL, PromptValue
 from langchain_core.prompts.base import BasePromptTemplate
 from langchain_core.prompts.string import (
     DEFAULT_FORMATTER_MAPPING,
     PromptTemplateFormat,
+    get_template_variables,
 )
 from langchain_core.runnables import run_in_executor
 
 
 class ImagePromptTemplate(BasePromptTemplate[ImageURL]):
-    """Image prompt template for a multimodal model."""
+    """Image prompt template for a multimodal model.
 
-    template: dict = Field(default_factory=dict)
+    Example:
+        ```python
+        prompt = ImagePromptTemplate(
+            input_variables=["image_id"],
+            template={"url": "https://example.com/{image_id}.png", "detail": "high"},
+            template_format="f-string",
+        )
+        prompt.format(image_id="cat")
+        # {"url": "https://example.com/cat.png", "detail": "high"}
+        ```
+    """
+
+    template: dict[str, Any] = Field(default_factory=dict)
     """Template for the prompt."""
+
     template_format: PromptTemplateFormat = "f-string"
     """The format of the prompt template.
-    Options are: 'f-string', 'mustache', 'jinja2'."""
+
+    Options are: `'f-string'`, `'mustache'`, `'jinja2'`.
+    """
 
     def __init__(self, **kwargs: Any) -> None:
         """Create an image prompt template.
@@ -40,14 +57,23 @@ class ImagePromptTemplate(BasePromptTemplate[ImageURL]):
                 f" Found: {overlap}"
             )
             raise ValueError(msg)
+
+        template = kwargs.get("template", {})
+        template_format = kwargs.get("template_format", "f-string")
+        for value in template.values():
+            if isinstance(value, str):
+                get_template_variables(value, template_format)
+
         super().__init__(**kwargs)
 
     @property
+    @override
     def _prompt_type(self) -> str:
         """Return the prompt type key."""
         return "image-prompt"
 
     @classmethod
+    @override
     def get_lc_namespace(cls) -> list[str]:
         """Get the namespace of the LangChain object.
 
@@ -56,6 +82,7 @@ class ImagePromptTemplate(BasePromptTemplate[ImageURL]):
         """
         return ["langchain", "prompts", "image"]
 
+    @override
     def format_prompt(self, **kwargs: Any) -> PromptValue:
         """Format the prompt with the inputs.
 
@@ -67,6 +94,7 @@ class ImagePromptTemplate(BasePromptTemplate[ImageURL]):
         """
         return ImagePromptValue(image_url=self.format(**kwargs))
 
+    @override
     async def aformat_prompt(self, **kwargs: Any) -> PromptValue:
         """Async format the prompt with the inputs.
 
@@ -78,6 +106,7 @@ class ImagePromptTemplate(BasePromptTemplate[ImageURL]):
         """
         return ImagePromptValue(image_url=await self.aformat(**kwargs))
 
+    @override
     def format(
         self,
         **kwargs: Any,
@@ -128,6 +157,7 @@ class ImagePromptTemplate(BasePromptTemplate[ImageURL]):
             output["detail"] = cast("Literal['auto', 'low', 'high']", detail)
         return output
 
+    @override
     async def aformat(self, **kwargs: Any) -> ImageURL:
         """Async format the prompt with the inputs.
 

@@ -3,7 +3,8 @@
 from typing import Any
 from uuid import UUID
 
-from langchain_core.tracers._compat import run_copy
+from typing_extensions import override
+
 from langchain_core.tracers.base import BaseTracer
 from langchain_core.tracers.schemas import Run
 
@@ -17,11 +18,10 @@ class RunCollectorCallbackHandler(BaseTracer):
     name: str = "run-collector_callback_handler"
 
     def __init__(self, example_id: UUID | str | None = None, **kwargs: Any) -> None:
-        """Initialize the RunCollectorCallbackHandler.
+        """Initialize the `RunCollectorCallbackHandler`.
 
         Args:
-            example_id: The ID of the example being traced. (default: None).
-                It can be either a UUID or a string.
+            example_id: The ID of the example being traced.
             **kwargs: Additional keyword arguments.
         """
         super().__init__(**kwargs)
@@ -30,12 +30,13 @@ class RunCollectorCallbackHandler(BaseTracer):
         )
         self.traced_runs: list[Run] = []
 
+    @override
     def _persist_run(self, run: Run) -> None:
-        """Persist a run by adding it to the traced_runs list.
+        """Persist a run by adding it to the `traced_runs` list.
 
         Args:
             run: The run to be persisted.
         """
-        run_ = run_copy(run)
+        run_ = run.model_copy()
         run_.reference_example_id = self.example_id
         self.traced_runs.append(run_)

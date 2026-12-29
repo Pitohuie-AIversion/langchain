@@ -1,11 +1,12 @@
-"""LLMResult class."""
+"""`LLMResult` class."""
 
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
+from typing_extensions import override
 
 from langchain_core.outputs.chat_generation import ChatGeneration, ChatGenerationChunk
 from langchain_core.outputs.generation import Generation, GenerationChunk
@@ -15,7 +16,7 @@ from langchain_core.outputs.run_info import RunInfo
 class LLMResult(BaseModel):
     """A container for results of an LLM call.
 
-    Both chat models and LLMs generate an LLMResult object. This object contains the
+    Both chat models and LLMs generate an `LLMResult` object. This object contains the
     generated outputs and any additional information that the model provider wants to
     return.
     """
@@ -33,18 +34,21 @@ class LLMResult(BaseModel):
     - When returned from **an LLM**, the type is `list[list[Generation]]`.
     - When returned from a **chat model**, the type is `list[list[ChatGeneration]]`.
 
-    ChatGeneration is a subclass of Generation that has a field for a structured chat
-    message.
+    `ChatGeneration` is a subclass of `Generation` that has a field for a structured
+    chat message.
     """
-    llm_output: dict | None = None
-    """For arbitrary LLM provider specific output.
+
+    llm_output: dict[str, Any] | None = None
+    """For arbitrary model provider-specific output.
 
     This dictionary is a free-form dictionary that can contain any information that the
-    provider wants to return. It is not standardized and is provider-specific.
+    provider wants to return. It is not standardized and keys may vary by provider and
+    over time.
 
     Users should generally avoid relying on this field and instead rely on accessing
     relevant information from standardized fields present in AIMessage.
     """
+
     run: list[RunInfo] | None = None
     """List of metadata info for model call for each input.
 
@@ -57,14 +61,14 @@ class LLMResult(BaseModel):
     def flatten(self) -> list[LLMResult]:
         """Flatten generations into a single list.
 
-        Unpack list[list[Generation]] -> list[LLMResult] where each returned LLMResult
-        contains only a single Generation. If token usage information is available,
-        it is kept only for the LLMResult corresponding to the top-choice
-        Generation, to avoid over-counting of token usage downstream.
+        Unpack `list[list[Generation]] -> list[LLMResult]` where each returned
+        `LLMResult` contains only a single `Generation`. If token usage information is
+        available, it is kept only for the `LLMResult` corresponding to the top-choice
+        `Generation`, to avoid over-counting of token usage downstream.
 
         Returns:
-            List of LLMResults where each returned LLMResult contains a single
-                Generation.
+            List of `LLMResult` objects where each returned `LLMResult` contains a
+                single `Generation`.
         """
         llm_results = []
         for i, gen_list in enumerate(self.generations):
@@ -90,6 +94,7 @@ class LLMResult(BaseModel):
                 )
         return llm_results
 
+    @override
     def __eq__(self, other: object) -> bool:
         """Check for `LLMResult` equality by ignoring any metadata related to runs.
 

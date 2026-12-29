@@ -34,21 +34,34 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
     """Base interface for tracers."""
 
     @abstractmethod
+    @override
     def _persist_run(self, run: Run) -> None:
         """Persist a run."""
 
+    @override
     def _start_trace(self, run: Run) -> None:
         """Start a trace for a run."""
         super()._start_trace(run)
         self._on_run_create(run)
 
+    @override
     def _end_trace(self, run: Run) -> None:
         """End a trace for a run."""
         if not run.parent_run_id:
             self._persist_run(run)
         self.run_map.pop(str(run.id))
+        # If this run's parent was injected from an external tracing context
+        # (e.g. a langsmith @traceable), decrement its child refcount and
+        # remove it from run_map once the last child is done.
+        parent_id = str(run.parent_run_id) if run.parent_run_id else None
+        if parent_id and parent_id in self._external_run_ids:
+            self._external_run_ids[parent_id] -= 1
+            if self._external_run_ids[parent_id] <= 0:
+                self.run_map.pop(parent_id, None)
+                del self._external_run_ids[parent_id]
         self._on_run_update(run)
 
+    @override
     def on_chat_model_start(
         self,
         serialized: dict[str, Any],
@@ -61,7 +74,13 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
         name: str | None = None,
         **kwargs: Any,
     ) -> Run:
-        """Start a trace for an LLM run.
+        """Start a trace for a chat model run.
+
+        Note:
+            Naming can be confusing here: there is `on_chat_model_start`, but no
+            corresponding `on_chat_model_end` callback. Chat model completion is
+            routed through `on_llm_end` / `_on_llm_end`, which are shared with
+            text LLM runs.
 
         Args:
             serialized: The serialized model.
@@ -90,6 +109,7 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
         self._on_chat_model_start(chat_model_run)
         return chat_model_run
 
+    @override
     def on_llm_start(
         self,
         serialized: dict[str, Any],
@@ -134,17 +154,19 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
     @override
     def on_llm_new_token(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         *,
         chunk: GenerationChunk | ChatGenerationChunk | None = None,
         run_id: UUID,
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> Run:
-        """Run on new LLM token. Only available when streaming is enabled.
+        """Run on new LLM token.
+
+        Only available when streaming is enabled.
 
         Args:
-            token: The token.
+            token: The token, or a list of content blocks for structured output.
             chunk: The chunk.
             run_id: The run ID.
             parent_run_id: The parent run ID.
@@ -189,7 +211,12 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
 
     @override
     def on_llm_end(self, response: LLMResult, *, run_id: UUID, **kwargs: Any) -> Run:
-        """End a trace for an LLM run.
+        """End a trace for an LLM or chat model run.
+
+        Note:
+            This is the end callback for both run types. Chat models start with
+            `on_chat_model_start`, but there is no `on_chat_model_end`;
+            completion is routed here for callback API compatibility.
 
         Args:
             response: The response.
@@ -209,6 +236,7 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
         self._on_llm_end(llm_run)
         return llm_run
 
+    @override
     def on_llm_error(
         self,
         error: BaseException,
@@ -338,6 +366,7 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
         self._on_chain_error(chain_run)
         return chain_run
 
+    @override
     def on_tool_start(
         self,
         serialized: dict[str, Any],
@@ -428,6 +457,7 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
         self._on_tool_error(tool_run)
         return tool_run
 
+    @override
     def on_retriever_start(
         self,
         serialized: dict[str, Any],
@@ -440,7 +470,7 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
         name: str | None = None,
         **kwargs: Any,
     ) -> Run:
-        """Run when the Retriever starts running.
+        """Run when the `Retriever` starts running.
 
         Args:
             serialized: The serialized retriever.
@@ -477,7 +507,7 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
         run_id: UUID,
         **kwargs: Any,
     ) -> Run:
-        """Run when Retriever errors.
+        """Run when `Retriever` errors.
 
         Args:
             error: The error.
@@ -499,7 +529,7 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
     def on_retriever_end(
         self, documents: Sequence[Document], *, run_id: UUID, **kwargs: Any
     ) -> Run:
-        """Run when the Retriever ends running.
+        """Run when the `Retriever` ends running.
 
         Args:
             documents: The documents.
@@ -517,17 +547,19 @@ class BaseTracer(_TracerCore, BaseCallbackHandler, ABC):
         self._on_retriever_end(retrieval_run)
         return retrieval_run
 
-    def __deepcopy__(self, memo: dict) -> BaseTracer:
+    @override
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> BaseTracer:
         """Return self."""
         return self
 
+    @override
     def __copy__(self) -> BaseTracer:
         """Return self."""
         return self
 
 
 class AsyncBaseTracer(_TracerCore, AsyncCallbackHandler, ABC):
-    """Async Base interface for tracers."""
+    """Async base interface for tracers."""
 
     @abstractmethod
     @override
@@ -538,8 +570,9 @@ class AsyncBaseTracer(_TracerCore, AsyncCallbackHandler, ABC):
     async def _start_trace(self, run: Run) -> None:
         """Start a trace for a run.
 
-        Starting a trace will run concurrently with each _on_[run_type]_start method.
-        No _on_[run_type]_start callback should depend on operations in _start_trace.
+        Starting a trace will run concurrently with each `_on_[run_type]_start` method.
+        No `_on_[run_type]_start` callback should depend on operations in
+        `_start_trace`.
         """
         super()._start_trace(run)
         await self._on_run_create(run)
@@ -548,12 +581,21 @@ class AsyncBaseTracer(_TracerCore, AsyncCallbackHandler, ABC):
     async def _end_trace(self, run: Run) -> None:
         """End a trace for a run.
 
-        Ending a trace will run concurrently with each _on_[run_type]_end method.
-        No _on_[run_type]_end callback should depend on operations in _end_trace.
+        Ending a trace will run concurrently with each `_on_[run_type]_end` method.
+        No `_on_[run_type]_end` callback should depend on operations in `_end_trace`.
         """
         if not run.parent_run_id:
             await self._persist_run(run)
         self.run_map.pop(str(run.id))
+        # If this run's parent was injected from an external tracing context
+        # (e.g. a langsmith @traceable), decrement its child refcount and
+        # remove it from run_map once the last child is done.
+        parent_id = str(run.parent_run_id) if run.parent_run_id else None
+        if parent_id and parent_id in self._external_run_ids:
+            self._external_run_ids[parent_id] -= 1
+            if self._external_run_ids[parent_id] <= 0:
+                self.run_map.pop(parent_id, None)
+                del self._external_run_ids[parent_id]
         await self._on_run_update(run)
 
     @override
@@ -613,7 +655,7 @@ class AsyncBaseTracer(_TracerCore, AsyncCallbackHandler, ABC):
     @override
     async def on_llm_new_token(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         *,
         chunk: GenerationChunk | ChatGenerationChunk | None = None,
         run_id: UUID,
@@ -651,6 +693,14 @@ class AsyncBaseTracer(_TracerCore, AsyncCallbackHandler, ABC):
         tags: list[str] | None = None,
         **kwargs: Any,
     ) -> None:
+        """End a trace for an LLM or chat model run.
+
+        Note:
+            This async callback also handles both run types. Async chat models
+            start with `on_chat_model_start`, but there is no
+            `on_chat_model_end`; completion is routed here for callback API
+            compatibility.
+        """
         llm_run = self._complete_llm_run(
             response=response,
             run_id=run_id,
@@ -861,55 +911,71 @@ class AsyncBaseTracer(_TracerCore, AsyncCallbackHandler, ABC):
         tasks = [self._end_trace(retrieval_run), self._on_retriever_end(retrieval_run)]
         await asyncio.gather(*tasks)
 
+    @override
     async def _on_run_create(self, run: Run) -> None:
         """Process a run upon creation."""
 
+    @override
     async def _on_run_update(self, run: Run) -> None:
         """Process a run upon update."""
 
+    @override
     async def _on_llm_start(self, run: Run) -> None:
         """Process the LLM Run upon start."""
 
+    @override
     async def _on_llm_end(self, run: Run) -> None:
-        """Process the LLM Run."""
+        """Process LLM/chat model run completion."""
 
+    @override
     async def _on_llm_error(self, run: Run) -> None:
         """Process the LLM Run upon error."""
 
+    @override
     async def _on_llm_new_token(
         self,
         run: Run,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         chunk: GenerationChunk | ChatGenerationChunk | None,
     ) -> None:
         """Process new LLM token."""
 
+    @override
     async def _on_chain_start(self, run: Run) -> None:
         """Process the Chain Run upon start."""
 
+    @override
     async def _on_chain_end(self, run: Run) -> None:
         """Process the Chain Run."""
 
+    @override
     async def _on_chain_error(self, run: Run) -> None:
         """Process the Chain Run upon error."""
 
+    @override
     async def _on_tool_start(self, run: Run) -> None:
         """Process the Tool Run upon start."""
 
+    @override
     async def _on_tool_end(self, run: Run) -> None:
         """Process the Tool Run."""
 
+    @override
     async def _on_tool_error(self, run: Run) -> None:
         """Process the Tool Run upon error."""
 
+    @override
     async def _on_chat_model_start(self, run: Run) -> None:
         """Process the Chat Model Run upon start."""
 
+    @override
     async def _on_retriever_start(self, run: Run) -> None:
         """Process the Retriever Run upon start."""
 
+    @override
     async def _on_retriever_end(self, run: Run) -> None:
         """Process the Retriever Run."""
 
+    @override
     async def _on_retriever_error(self, run: Run) -> None:
         """Process the Retriever Run upon error."""

@@ -5,12 +5,15 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from typing_extensions import override
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from typing import Self
     from uuid import UUID
 
+    from langchain_protocol.protocol import MessagesData
     from tenacity import RetryCallState
-    from typing_extensions import Self
 
     from langchain_core.agents import AgentAction, AgentFinish
     from langchain_core.documents import Document
@@ -21,7 +24,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class RetrieverManagerMixin:
-    """Mixin for Retriever callbacks."""
+    """Mixin for `Retriever` callbacks."""
 
     def on_retriever_error(
         self,
@@ -31,12 +34,12 @@ class RetrieverManagerMixin:
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Run when Retriever errors.
+        """Run when `Retriever` errors.
 
         Args:
             error: The error that occurred.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -48,12 +51,12 @@ class RetrieverManagerMixin:
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Run when Retriever ends running.
+        """Run when `Retriever` ends running.
 
         Args:
             documents: The documents retrieved.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -63,22 +66,26 @@ class LLMManagerMixin:
 
     def on_llm_new_token(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         *,
         chunk: GenerationChunk | ChatGenerationChunk | None = None,
         run_id: UUID,
         parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Run on new output token. Only available when streaming is enabled.
+        """Run on new output token.
 
-        For both chat models and non-chat models (legacy LLMs).
+        Only available when streaming is enabled.
+
+        For both chat models and non-chat models (legacy text completion LLMs).
 
         Args:
-            token: The new token.
+            token: The new token, or a list of content blocks.
             chunk: The new generated chunk, containing content and other information.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
+            tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
@@ -88,14 +95,16 @@ class LLMManagerMixin:
         *,
         run_id: UUID,
         parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
         **kwargs: Any,
     ) -> Any:
         """Run when LLM ends running.
 
         Args:
             response: The response which was generated.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
+            tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
@@ -105,14 +114,56 @@ class LLMManagerMixin:
         *,
         run_id: UUID,
         parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
         **kwargs: Any,
     ) -> Any:
         """Run when LLM errors.
 
         Args:
             error: The error that occurred.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
+            tags: The tags.
+            **kwargs: Additional keyword arguments.
+        """
+
+    def on_stream_event(
+        self,
+        event: MessagesData,
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Run on each protocol event from `stream_events(version="v3")`.
+
+        Also fires for the async equivalent
+        (`astream_events(version="v3")`).
+
+        Fires once per `MessagesData` event — `message-start`, per-block
+        `content-block-start` / `content-block-delta` /
+        `content-block-finish`, and `message-finish`. Analogous to
+        `on_llm_new_token` in v1 streaming, but at event granularity rather
+        than chunk: a single chunk can map to multiple events (e.g. a
+        `content-block-start` plus its first `content-block-delta`), and
+        lifecycle boundaries are explicit.
+
+        Fires uniformly whether the provider emits events natively via
+        `_stream_chat_model_events` or goes through the chunk-to-event
+        compat bridge. Observers see the same event stream regardless of
+        how the underlying model produces output.
+
+        Not fired from v1 `stream()` / `astream()`; for those, keep using
+        `on_llm_new_token`. Purely additive — `on_chat_model_start`,
+        `on_llm_end`, and `on_llm_error` still fire around a v2 call as
+        they do around a v1 call.
+
+        Args:
+            event: The protocol event.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
+            tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
@@ -132,8 +183,8 @@ class ChainManagerMixin:
 
         Args:
             outputs: The outputs of the chain.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -149,8 +200,8 @@ class ChainManagerMixin:
 
         Args:
             error: The error that occurred.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -166,8 +217,8 @@ class ChainManagerMixin:
 
         Args:
             action: The agent action.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -183,8 +234,8 @@ class ChainManagerMixin:
 
         Args:
             finish: The agent finish.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -204,8 +255,8 @@ class ToolManagerMixin:
 
         Args:
             output: The output of the tool.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -221,8 +272,8 @@ class ToolManagerMixin:
 
         Args:
             error: The error that occurred.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -244,15 +295,16 @@ class CallbackManagerMixin:
         """Run when LLM starts running.
 
         !!! warning
-            This method is called for non-chat models (regular LLMs). If you're
-            implementing a handler for a chat model, you should use
+
+            This method is called for non-chat models (regular text completion LLMs). If
+            you're implementing a handler for a chat model, you should use
             `on_chat_model_start` instead.
 
         Args:
             serialized: The serialized LLM.
             prompts: The prompts.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             **kwargs: Additional keyword arguments.
@@ -272,20 +324,41 @@ class CallbackManagerMixin:
         """Run when a chat model starts running.
 
         !!! warning
+
             This method is called for chat models. If you're implementing a handler for
             a non-chat model, you should use `on_llm_start` instead.
 
+        !!! note
+
+            When overriding this method, the signature **must** include the two
+            required positional arguments `serialized` and `messages`.  Avoid
+            using `*args` in your override — doing so causes an `IndexError`
+            in the fallback path when the callback system converts `messages`
+            to prompt strings for `on_llm_start`.  Always declare the
+            signature explicitly:
+
+            .. code-block:: python
+
+                def on_chat_model_start(
+                    self,
+                    serialized: dict[str, Any],
+                    messages: list[list[BaseMessage]],
+                    **kwargs: Any,
+                ) -> None:
+                    raise NotImplementedError  # triggers fallback to on_llm_start
+
         Args:
             serialized: The serialized chat model.
-            messages: The messages.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            messages: The messages. Must be a list of message lists — this is a
+                required positional argument and must be present in any override.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             **kwargs: Additional keyword arguments.
         """
         # NotImplementedError is thrown intentionally
-        # Callback handler will fall back to on_llm_start if this is exception is thrown
+        # Callback handler will fall back to on_llm_start if this exception is thrown
         msg = f"{self.__class__.__name__} does not implement `on_chat_model_start`"
         raise NotImplementedError(msg)
 
@@ -300,13 +373,13 @@ class CallbackManagerMixin:
         metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Run when the Retriever starts running.
+        """Run when the `Retriever` starts running.
 
         Args:
-            serialized: The serialized Retriever.
+            serialized: The serialized `Retriever`.
             query: The query.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             **kwargs: Additional keyword arguments.
@@ -328,8 +401,8 @@ class CallbackManagerMixin:
         Args:
             serialized: The serialized chain.
             inputs: The inputs.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             **kwargs: Additional keyword arguments.
@@ -352,8 +425,8 @@ class CallbackManagerMixin:
         Args:
             serialized: The serialized chain.
             input_str: The input string.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             inputs: The inputs.
@@ -376,8 +449,8 @@ class RunManagerMixin:
 
         Args:
             text: The text.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -393,8 +466,8 @@ class RunManagerMixin:
 
         Args:
             retry_state: The retry state.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
@@ -412,13 +485,13 @@ class RunManagerMixin:
 
         Args:
             name: The name of the custom event.
-            data: The data for the custom event. Format will match
-                the format specified by the user.
+            data: The data for the custom event.
+
+                Format will match the format specified by the user.
             run_id: The ID of the run.
-            tags: The tags associated with the custom event
-                (includes inherited tags).
-            metadata: The metadata associated with the custom event
-                (includes inherited metadata).
+            tags: The tags associated with the custom event (includes inherited tags).
+            metadata: The metadata associated with the custom event (includes inherited
+                metadata).
         """
 
 
@@ -430,7 +503,7 @@ class BaseCallbackHandler(
     CallbackManagerMixin,
     RunManagerMixin,
 ):
-    """Base callback handler for LangChain."""
+    """Base callback handler."""
 
     raise_error: bool = False
     """Whether to raise an error if an exception occurs."""
@@ -475,8 +548,9 @@ class BaseCallbackHandler(
 
 
 class AsyncCallbackHandler(BaseCallbackHandler):
-    """Async callback handler for LangChain."""
+    """Base async callback handler."""
 
+    @override
     async def on_llm_start(
         self,
         serialized: dict[str, Any],
@@ -491,20 +565,22 @@ class AsyncCallbackHandler(BaseCallbackHandler):
         """Run when the model starts running.
 
         !!! warning
-            This method is called for non-chat models (regular LLMs). If you're
-            implementing a handler for a chat model, you should use
+
+            This method is called for non-chat models (regular text completion LLMs). If
+            you're implementing a handler for a chat model, you should use
             `on_chat_model_start` instead.
 
         Args:
             serialized: The serialized LLM.
             prompts: The prompts.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_chat_model_start(
         self,
         serialized: dict[str, Any],
@@ -519,26 +595,48 @@ class AsyncCallbackHandler(BaseCallbackHandler):
         """Run when a chat model starts running.
 
         !!! warning
+
             This method is called for chat models. If you're implementing a handler for
             a non-chat model, you should use `on_llm_start` instead.
 
+        !!! note
+
+            When overriding this method, the signature **must** include the two
+            required positional arguments `serialized` and `messages`.  Avoid
+            using `*args` in your override — doing so causes an `IndexError`
+            in the fallback path when the callback system converts `messages`
+            to prompt strings for `on_llm_start`.  Always declare the
+            signature explicitly:
+
+            .. code-block:: python
+
+                async def on_chat_model_start(
+                    self,
+                    serialized: dict[str, Any],
+                    messages: list[list[BaseMessage]],
+                    **kwargs: Any,
+                ) -> None:
+                    raise NotImplementedError  # triggers fallback to on_llm_start
+
         Args:
             serialized: The serialized chat model.
-            messages: The messages.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            messages: The messages. Must be a list of message lists — this is a
+                required positional argument and must be present in any override.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             **kwargs: Additional keyword arguments.
         """
         # NotImplementedError is thrown intentionally
-        # Callback handler will fall back to on_llm_start if this is exception is thrown
+        # Callback handler will fall back to on_llm_start if this exception is thrown
         msg = f"{self.__class__.__name__} does not implement `on_chat_model_start`"
         raise NotImplementedError(msg)
 
+    @override
     async def on_llm_new_token(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         *,
         chunk: GenerationChunk | ChatGenerationChunk | None = None,
         run_id: UUID,
@@ -548,17 +646,18 @@ class AsyncCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Run on new output token. Only available when streaming is enabled.
 
-        For both chat models and non-chat models (legacy LLMs).
+        For both chat models and non-chat models (legacy text completion LLMs).
 
         Args:
-            token: The new token.
+            token: The new token, or a list of content blocks.
             chunk: The new generated chunk, containing content and other information.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_llm_end(
         self,
         response: LLMResult,
@@ -572,12 +671,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             response: The response which was generated.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_llm_error(
         self,
         error: BaseException,
@@ -591,14 +691,42 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             error: The error that occurred.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
+
                 - response (LLMResult): The response which was generated before
                     the error occurred.
         """
 
+    @override
+    async def on_stream_event(
+        self,
+        event: MessagesData,
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Run on each protocol event produced by `astream_events(version="v3")`.
+
+        See :meth:`LLMManagerMixin.on_stream_event` for the full contract.
+        Fires once per `MessagesData` event at event granularity, uniformly
+        across native and compat-bridge providers, and is purely additive
+        to the existing `on_chat_model_start` / `on_llm_end` /
+        `on_llm_error` callbacks.
+
+        Args:
+            event: The protocol event.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
+            tags: The tags.
+            **kwargs: Additional keyword arguments.
+        """
+
+    @override
     async def on_chain_start(
         self,
         serialized: dict[str, Any],
@@ -615,13 +743,14 @@ class AsyncCallbackHandler(BaseCallbackHandler):
         Args:
             serialized: The serialized chain.
             inputs: The inputs.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_chain_end(
         self,
         outputs: dict[str, Any],
@@ -635,12 +764,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             outputs: The outputs of the chain.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_chain_error(
         self,
         error: BaseException,
@@ -654,12 +784,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             error: The error that occurred.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_tool_start(
         self,
         serialized: dict[str, Any],
@@ -677,14 +808,15 @@ class AsyncCallbackHandler(BaseCallbackHandler):
         Args:
             serialized: The serialized tool.
             input_str: The input string.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             inputs: The inputs.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_tool_end(
         self,
         output: Any,
@@ -698,12 +830,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             output: The output of the tool.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_tool_error(
         self,
         error: BaseException,
@@ -717,12 +850,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             error: The error that occurred.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_text(
         self,
         text: str,
@@ -736,12 +870,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             text: The text.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_retry(
         self,
         retry_state: RetryCallState,
@@ -754,11 +889,12 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             retry_state: The retry state.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_agent_action(
         self,
         action: AgentAction,
@@ -772,12 +908,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             action: The agent action.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_agent_finish(
         self,
         finish: AgentFinish,
@@ -791,12 +928,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             finish: The agent finish.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_retriever_start(
         self,
         serialized: dict[str, Any],
@@ -813,13 +951,14 @@ class AsyncCallbackHandler(BaseCallbackHandler):
         Args:
             serialized: The serialized retriever.
             query: The query.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             metadata: The metadata.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_retriever_end(
         self,
         documents: Sequence[Document],
@@ -833,12 +972,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             documents: The documents retrieved.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_retriever_error(
         self,
         error: BaseException,
@@ -852,12 +992,13 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             error: The error that occurred.
-            run_id: The run ID. This is the ID of the current run.
-            parent_run_id: The parent run ID. This is the ID of the parent run.
+            run_id: The ID of the current run.
+            parent_run_id: The ID of the parent run.
             tags: The tags.
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_custom_event(
         self,
         name: str,
@@ -872,18 +1013,18 @@ class AsyncCallbackHandler(BaseCallbackHandler):
 
         Args:
             name: The name of the custom event.
-            data: The data for the custom event. Format will match
-                the format specified by the user.
+            data: The data for the custom event.
+
+                Format will match the format specified by the user.
             run_id: The ID of the run.
-            tags: The tags associated with the custom event
-                (includes inherited tags).
-            metadata: The metadata associated with the custom event
-                (includes inherited metadata).
+            tags: The tags associated with the custom event (includes inherited tags).
+            metadata: The metadata associated with the custom event (includes inherited
+                metadata).
         """
 
 
 class BaseCallbackManager(CallbackManagerMixin):
-    """Base callback manager for LangChain."""
+    """Base callback manager."""
 
     def __init__(
         self,
@@ -932,15 +1073,16 @@ class BaseCallbackManager(CallbackManagerMixin):
     def merge(self, other: BaseCallbackManager) -> Self:
         """Merge the callback manager with another callback manager.
 
-        May be overwritten in subclasses. Primarily used internally
-        within merge_configs.
+        May be overwritten in subclasses.
+
+        Primarily used internally within `merge_configs`.
 
         Returns:
             The merged callback manager of the same type as the current object.
 
-        Example: Merging two callback managers.
-
+        Example:
             ```python
+            # Merging two callback managers`
             from langchain_core.callbacks.manager import (
                 CallbackManager,
                 trace_as_chain_group,
@@ -1085,9 +1227,15 @@ class BaseCallbackManager(CallbackManagerMixin):
             metadata: The metadata to add.
             inherit: Whether to inherit the metadata.
         """
-        self.metadata.update(metadata)
+        from langchain_core.runnables.config import (  # noqa: PLC0415
+            _merge_metadata_dicts,
+        )
+
+        self.metadata = _merge_metadata_dicts(self.metadata, metadata)
         if inherit:
-            self.inheritable_metadata.update(metadata)
+            self.inheritable_metadata = _merge_metadata_dicts(
+                self.inheritable_metadata, metadata
+            )
 
     def remove_metadata(self, keys: list[str]) -> None:
         """Remove metadata from the callback manager.

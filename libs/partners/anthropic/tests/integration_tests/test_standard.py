@@ -12,7 +12,7 @@ from langchain_anthropic import ChatAnthropic
 
 REPO_ROOT_DIR = Path(__file__).parents[5]
 
-MODEL = "claude-3-5-haiku-20241022"
+MODEL = "claude-haiku-4-5-20251001"
 
 
 class TestAnthropicStandard(ChatModelIntegrationTests):
@@ -161,7 +161,7 @@ def _invoke(llm: ChatAnthropic, input_: list, stream: bool) -> AIMessage:  # noq
 class NativeStructuredOutputTests(TestAnthropicStandard):
     @property
     def chat_model_params(self) -> dict:
-        return {"model": "claude-sonnet-4-5"}
+        return {"model": "claude-sonnet-5-5"}
 
     @property
     def structured_output_kwargs(self) -> dict:

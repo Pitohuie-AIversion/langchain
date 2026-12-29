@@ -8,12 +8,13 @@ import logging
 from typing import (
     TYPE_CHECKING,
     Any,
+    NotRequired,
     TypedDict,
     TypeVar,
     cast,
 )
 
-from typing_extensions import NotRequired, override
+from typing_extensions import override
 
 from langchain_core.callbacks.base import AsyncCallbackHandler, BaseCallbackManager
 from langchain_core.messages import AIMessageChunk, BaseMessage, BaseMessageChunk
@@ -40,7 +41,7 @@ from langchain_core.tracers.log_stream import (
     RunLog,
     _astream_log_implementation,
 )
-from langchain_core.tracers.memory_stream import _MemoryStream
+from langchain_core.tracers.memory_stream import _get_or_create_loop, _MemoryStream
 from langchain_core.utils.aiter import aclosing
 from langchain_core.utils.uuid import uuid7
 
@@ -63,16 +64,22 @@ class RunInfo(TypedDict):
 
     name: str
     """The name of the run."""
+
     tags: list[str]
     """The tags associated with the run."""
+
     metadata: dict[str, Any]
     """The metadata associated with the run."""
+
     run_type: str
     """The type of the run."""
+
     inputs: NotRequired[Any]
     """The inputs to the run."""
+
     parent_run_id: UUID | None
     """The ID of the parent run."""
+
     tool_call_id: NotRequired[str | None]
     """The tool call ID associated with the run."""
 
@@ -92,7 +99,9 @@ def _assign_name(name: str | None, serialized: dict[str, Any] | None) -> str:
 T = TypeVar("T")
 
 
-class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHandler):
+class _AstreamEventsCallbackHandler(
+    AsyncCallbackHandler, _StreamingCallbackHandler[Any]
+):
     """An implementation of an async callback handler for astream events."""
 
     def __init__(
@@ -131,11 +140,7 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
             exclude_tags=exclude_tags,
         )
 
-        try:
-            loop = asyncio.get_event_loop()
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-        memory_stream = _MemoryStream[StreamEvent](loop)
+        memory_stream = _MemoryStream[StreamEvent](_get_or_create_loop(self))
         self.send_stream = memory_stream.get_send_stream()
         self.receive_stream = memory_stream.get_receive_stream()
 
@@ -163,6 +168,28 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
         if self.root_event_filter.include_event(event, event_type):
             self.send_stream.send_nowait(event)
 
+    def _send_error(self, error: BaseException, run_id: UUID, inputs: Any) -> None:
+        """End a run that raised with an `on_[run_type]_error` event."""
+        run_info = self.run_map.pop(run_id, None)
+        # A generator closed after its last output raises into a run that ended.
+        if run_info is None:
+            return
+        run_type = run_info["run_type"]
+        if inputs is None:
+            inputs = run_info.get("inputs")
+        self._send(
+            {
+                "event": f"on_{run_type}_error",
+                "data": {"error": error, "input": inputs},
+                "run_id": str(run_id),
+                "name": run_info["name"],
+                "tags": run_info["tags"],
+                "metadata": run_info["metadata"],
+                "parent_ids": self._get_parent_ids(run_id),
+            },
+            run_type,
+        )
+
     def __aiter__(self) -> AsyncIterator[Any]:
         """Iterate over the receive stream.
 
@@ -171,21 +198,21 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
         """
         return self.receive_stream.__aiter__()
 
+    @override
     async def tap_output_aiter(
         self, run_id: UUID, output: AsyncIterator[T]
     ) -> AsyncIterator[T]:
         """Tap the output aiter.
 
-        This method is used to tap the output of a Runnable that produces
-        an async iterator. It is used to generate stream events for the
-        output of the Runnable.
+        This method is used to tap the output of a `Runnable` that produces an async
+        iterator. It is used to generate stream events for the output of the `Runnable`.
 
         Args:
             run_id: The ID of the run.
-            output: The output of the Runnable.
+            output: The output of the `Runnable`.
 
         Yields:
-            The output of the Runnable.
+            The output of the `Runnable`.
         """
         sentinel = object()
         # atomic check and set
@@ -227,15 +254,16 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
             async for chunk in output:
                 yield chunk
 
+    @override
     def tap_output_iter(self, run_id: UUID, output: Iterator[T]) -> Iterator[T]:
         """Tap the output iter.
 
         Args:
             run_id: The ID of the run.
-            output: The output of the Runnable.
+            output: The output of the `Runnable`.
 
         Yields:
-            The output of the Runnable.
+            The output of the `Runnable`.
         """
         sentinel = object()
         # atomic check and set
@@ -422,16 +450,18 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
     @override
     async def on_llm_new_token(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         *,
         chunk: GenerationChunk | ChatGenerationChunk | None = None,
         run_id: UUID,
         parent_run_id: UUID | None = None,
         **kwargs: Any,
     ) -> None:
-        """Run on new output token. Only available when streaming is enabled.
+        """Run on new output token.
 
-        For both chat models and non-chat models (legacy LLMs).
+        Only available when streaming is enabled.
+
+        For both chat models and non-chat models (legacy text-completion LLMs).
 
         Raises:
             ValueError: If the run type is not `llm` or `chat_model`.
@@ -456,7 +486,8 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
         elif run_info["run_type"] == "llm":
             event = "on_llm_stream"
             if chunk is None:
-                chunk_ = GenerationChunk(text=token)
+                text = token if isinstance(token, str) else ""
+                chunk_ = GenerationChunk(text=text)
             else:
                 chunk_ = cast("GenerationChunk", chunk)
         else:
@@ -484,7 +515,7 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
     ) -> None:
         """End a trace for a model run.
 
-        For both chat models and non-chat models (legacy LLMs).
+        For both chat models and non-chat models (legacy text-completion LLMs).
 
         Raises:
             ValueError: If the run type is not `'llm'` or `'chat_model'`.
@@ -493,7 +524,7 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
         inputs_ = run_info.get("inputs")
 
         generations: list[list[GenerationChunk]] | list[list[ChatGenerationChunk]]
-        output: dict | BaseMessage = {}
+        output: dict[str, Any] | BaseMessage = {}
 
         if run_info["run_type"] == "chat_model":
             generations = cast("list[list[ChatGenerationChunk]]", response.generations)
@@ -539,6 +570,17 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
             run_info["run_type"],
         )
 
+    @override
+    async def on_llm_error(
+        self, error: BaseException, *, run_id: UUID, **kwargs: Any
+    ) -> None:
+        """End a trace for a model run that raised.
+
+        For both chat models and non-chat models (legacy text-completion LLMs).
+        """
+        self._send_error(error, run_id, None)
+
+    @override
     async def on_chain_start(
         self,
         serialized: dict[str, Any],
@@ -622,6 +664,18 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
             run_type,
         )
 
+    @override
+    async def on_chain_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: UUID,
+        inputs: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """End a trace for a chain run that raised."""
+        self._send_error(error, run_id, inputs)
+
     def _get_tool_run_info_with_inputs(self, run_id: UUID) -> tuple[RunInfo, Any]:
         """Get run info for a tool and extract inputs, with validation.
 
@@ -629,7 +683,7 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
             run_id: The run ID of the tool.
 
         Returns:
-            A tuple of (run_info, inputs).
+            A tuple of `(run_info, inputs)`.
 
         Raises:
             AssertionError: If the run ID is a tool call and does not have inputs.
@@ -754,7 +808,7 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
         name: str | None = None,
         **kwargs: Any,
     ) -> None:
-        """Run when Retriever starts running."""
+        """Run when `Retriever` starts running."""
         name_ = _assign_name(name, serialized)
         run_type = "retriever"
 
@@ -789,7 +843,7 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
     async def on_retriever_end(
         self, documents: Sequence[Document], *, run_id: UUID, **kwargs: Any
     ) -> None:
-        """Run when Retriever ends running."""
+        """Run when `Retriever` ends running."""
         run_info = self.run_map.pop(run_id)
 
         self._send(
@@ -808,7 +862,16 @@ class _AstreamEventsCallbackHandler(AsyncCallbackHandler, _StreamingCallbackHand
             run_info["run_type"],
         )
 
-    def __deepcopy__(self, memo: dict) -> _AstreamEventsCallbackHandler:
+    @override
+    async def on_retriever_error(
+        self, error: BaseException, *, run_id: UUID, **kwargs: Any
+    ) -> None:
+        """Run when `Retriever` raises."""
+        self._send_error(error, run_id, None)
+
+    def __deepcopy__(
+        self, memo: dict[int, Any] | None = None
+    ) -> _AstreamEventsCallbackHandler:
         """Return self."""
         return self
 
@@ -1006,7 +1069,7 @@ async def _astream_events_implementation_v2(
     exclude_tags: Sequence[str] | None = None,
     **kwargs: Any,
 ) -> AsyncIterator[StandardStreamEvent]:
-    """Implementation of the astream events API for V2 runnables."""
+    """Implementation of the astream events API for v2 runnables."""
     event_streamer = _AstreamEventsCallbackHandler(
         include_names=include_names,
         include_types=include_types,
@@ -1033,7 +1096,7 @@ async def _astream_events_implementation_v2(
         callbacks.add_handler(event_streamer, inherit=True)
         config["callbacks"] = callbacks
     else:
-        msg = (
+        msg = (  # type: ignore[unreachable]
             f"Unexpected type for callbacks: {callbacks}."
             "Expected None, list or AsyncCallbackManager."
         )

@@ -1221,11 +1221,11 @@ class Chroma(VectorStore):
         return self.update_documents([document_id], [document])
 
     def update_documents(self, ids: list[str], documents: list[Document]) -> None:
-        """Update a document in the collection.
+        """Update multiple documents in the collection.
 
         Args:
-            ids: List of ids of the document to update.
-            documents: List of documents to update.
+            ids: List of document IDs to update.
+            documents: List of Document objects corresponding to the given IDs.
 
         Raises:
             ValueError: If the embedding function is not provided.
@@ -1363,8 +1363,8 @@ class Chroma(VectorStore):
                 documents=texts,
             ):
                 chroma_collection.add_texts(
-                    texts=batch[3] if batch[3] else [],
-                    metadatas=batch[2] if batch[2] else None,  # type: ignore[arg-type]
+                    texts=batch[3] or [],
+                    metadatas=batch[2] or None,  # type: ignore[arg-type]
                     ids=batch[0],
                 )
         else:
@@ -1427,7 +1427,7 @@ class Chroma(VectorStore):
         texts = [doc.page_content for doc in documents]
         metadatas = [doc.metadata for doc in documents]
         if ids is None:
-            ids = [doc.id if doc.id else str(uuid.uuid4()) for doc in documents]
+            ids = [doc.id or str(uuid.uuid4()) for doc in documents]
         return cls.from_texts(
             texts=texts,
             embedding=embedding,

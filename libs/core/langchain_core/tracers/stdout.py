@@ -4,6 +4,8 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+from typing_extensions import override
+
 from langchain_core.tracers.base import BaseTracer
 from langchain_core.tracers.schemas import Run
 from langchain_core.utils.input import get_bolded_text, get_colored_text
@@ -31,11 +33,11 @@ def elapsed(run: Any) -> str:
     """Get the elapsed time of a run.
 
     Args:
-        run: any object with a start_time and end_time attribute.
+        run: any object with a `start_time` and `end_time` attribute.
 
     Returns:
-        A string with the elapsed time in seconds or
-            milliseconds if time is less than a second.
+        A string with the elapsed time in seconds or milliseconds if time is less than a
+            second.
 
     """
     elapsed_time = run.end_time - run.start_time
@@ -49,10 +51,13 @@ class FunctionCallbackHandler(BaseTracer):
     """Tracer that calls a function with a single str parameter."""
 
     name: str = "function_callback_handler"
-    """The name of the tracer. This is used to identify the tracer in the logs."""
+    """The name of the tracer.
+
+    This is used to identify the tracer in the logs.
+    """
 
     def __init__(self, function: Callable[[str], None], **kwargs: Any) -> None:
-        """Create a FunctionCallbackHandler.
+        """Create a `FunctionCallbackHandler`.
 
         Args:
             function: The callback function to call.
@@ -60,6 +65,7 @@ class FunctionCallbackHandler(BaseTracer):
         super().__init__(**kwargs)
         self.function_callback = function
 
+    @override
     def _persist_run(self, run: Run) -> None:
         pass
 
@@ -99,6 +105,7 @@ class FunctionCallbackHandler(BaseTracer):
         )
 
     # logging methods
+    @override
     def _on_chain_start(self, run: Run) -> None:
         crumbs = self.get_breadcrumbs(run)
         run_type = run.run_type.capitalize()
@@ -108,6 +115,7 @@ class FunctionCallbackHandler(BaseTracer):
             + f"{try_json_stringify(run.inputs, '[inputs]')}"
         )
 
+    @override
     def _on_chain_end(self, run: Run) -> None:
         crumbs = self.get_breadcrumbs(run)
         run_type = run.run_type.capitalize()
@@ -119,6 +127,7 @@ class FunctionCallbackHandler(BaseTracer):
             + f"{try_json_stringify(run.outputs, '[outputs]')}"
         )
 
+    @override
     def _on_chain_error(self, run: Run) -> None:
         crumbs = self.get_breadcrumbs(run)
         run_type = run.run_type.capitalize()
@@ -130,6 +139,7 @@ class FunctionCallbackHandler(BaseTracer):
             + f"{try_json_stringify(run.error, '[error]')}"
         )
 
+    @override
     def _on_llm_start(self, run: Run) -> None:
         crumbs = self.get_breadcrumbs(run)
         inputs = (
@@ -143,6 +153,7 @@ class FunctionCallbackHandler(BaseTracer):
             + f"{try_json_stringify(inputs, '[inputs]')}"
         )
 
+    @override
     def _on_llm_end(self, run: Run) -> None:
         crumbs = self.get_breadcrumbs(run)
         self.function_callback(
@@ -153,6 +164,7 @@ class FunctionCallbackHandler(BaseTracer):
             + f"{try_json_stringify(run.outputs, '[response]')}"
         )
 
+    @override
     def _on_llm_error(self, run: Run) -> None:
         crumbs = self.get_breadcrumbs(run)
         self.function_callback(
@@ -163,6 +175,7 @@ class FunctionCallbackHandler(BaseTracer):
             + f"{try_json_stringify(run.error, '[error]')}"
         )
 
+    @override
     def _on_tool_start(self, run: Run) -> None:
         crumbs = self.get_breadcrumbs(run)
         self.function_callback(
@@ -171,6 +184,7 @@ class FunctionCallbackHandler(BaseTracer):
             + f'"{run.inputs["input"].strip()}"'
         )
 
+    @override
     def _on_tool_end(self, run: Run) -> None:
         crumbs = self.get_breadcrumbs(run)
         if run.outputs:
@@ -182,6 +196,7 @@ class FunctionCallbackHandler(BaseTracer):
                 + f'"{str(run.outputs["output"]).strip()}"'
             )
 
+    @override
     def _on_tool_error(self, run: Run) -> None:
         crumbs = self.get_breadcrumbs(run)
         self.function_callback(
