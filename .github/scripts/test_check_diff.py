@@ -1,6 +1,47 @@
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from check_diff import _get_configs_for_single_dir
+
+
+class TestRemovedLibraries(unittest.TestCase):
+    def run_diff(self, root: Path, *paths: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).resolve().with_name("check_diff.py")),
+                json.dumps(paths),
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_removed_libraries_do_not_create_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_diff(
+                Path(tmp), "libs/cli/.gitignore", "libs/obsolete/src/foo.py"
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        jobs = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        self.assertIn("test", jobs)
+        for job, configs in jobs.items():
+            self.assertEqual(json.loads(configs), [], job)
+
+    def test_existing_unknown_library_still_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, path in (("cli", ".gitignore"), ("new-project", "code.py")):
+                with self.subTest(name=name):
+                    (root / "libs" / name).mkdir(parents=True)
+                    (root / "libs" / name / "code.py").touch()
+                    result = self.run_diff(root, f"libs/{name}/{path}")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"Unknown lib: libs/{name}/", result.stderr)
 
 
 class TestPythonVersions(unittest.TestCase):

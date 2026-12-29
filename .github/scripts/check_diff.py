@@ -365,6 +365,10 @@ if __name__ == "__main__":
             if len(file_parts) == 2:
                 # Root-level file in libs/, skip it (no tests needed)
                 continue
+            # The diff includes deleted paths. Only skip a whole missing library,
+            # never a removed file inside a library we still need to classify.
+            if not os.path.lexists(Path("libs") / file_parts[1]):
+                continue
             raise ValueError(
                 f"Unknown lib: {file}. check_diff.py likely needs "
                 "an update for this new library!"
